@@ -26,6 +26,12 @@ const (
 	KeyTypeECCNISTP384
 	KeyTypeECCNISTP521
 	KeyTypeRSA2048
+
+	// The ML-DSA key types work only when the mock is built with Go 1.27 or
+	// later. With an older Go, GenerateKey rejects them.
+	KeyTypeMLDSA44
+	KeyTypeMLDSA65
+	KeyTypeMLDSA87
 )
 
 // MockKMS implements the KMSClient interface backed by in-memory storage. It
@@ -55,7 +61,11 @@ func (k *MockKMS) GenerateKey(kt KeyType) (string, error) {
 		key, err = generateRSAKey(kt)
 
 	default:
-		return "", fmt.Errorf("unknown key type: %v", kt)
+		var ok bool
+		key, ok, err = generateMLDSAKey(kt)
+		if !ok {
+			return "", fmt.Errorf("unknown key type: %v", kt)
+		}
 	}
 	if err != nil {
 		return "", fmt.Errorf("generating key: %w", err)
@@ -110,6 +120,10 @@ func (k *MockKMS) Sign(_ context.Context, in *kms.SignInput, _ ...func(*kms.Opti
 	key, err := k.getKey(*in.KeyId)
 	if err != nil {
 		return nil, err
+	}
+
+	if out, ok, err := signMLDSA(key, in); ok {
+		return out, err
 	}
 
 	if in.MessageType != types.MessageTypeDigest {
@@ -203,6 +217,10 @@ func (k *MockKMS) Verify(ctx context.Context, in *kms.VerifyInput, optFns ...fun
 		return nil, err
 	}
 
+	if out, ok, err := verifyMLDSA(key, in); ok {
+		return out, err
+	}
+
 	switch key := key.(type) {
 	case *ecdsa.PrivateKey:
 		return &kms.VerifyOutput{
@@ -269,6 +287,9 @@ func (k *MockKMS) GetPublicKey(_ context.Context, in *kms.GetPublicKeyInput, _ .
 
 	case *rsa.PrivateKey:
 		public = &key.PublicKey
+
+	default:
+		public = mldsaPublicKey(key)
 	}
 
 	m, err := x509.MarshalPKIXPublicKey(public)

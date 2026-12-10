@@ -58,6 +58,13 @@ go mod tidy
 - Replaces standard signing methods (ES256, RS256, etc.) with KMS-aware versions
 - Maintains backward compatibility: if passed RSA/ECDSA public keys, delegates to standard methods
 
+**jwtkms.MLDSASigningMethod** (`jwtkms/mldsa.go`, build tag `go1.27`)
+- Post-quantum ML-DSA (FIPS 204) methods: ML-DSA-44, ML-DSA-65, ML-DSA-87
+- A separate type, because golang-jwt has no ML-DSA method to fall back to. It verifies with `crypto/mldsa` itself
+- keyConfig: `*Config` (KMS), `*mldsa.PublicKey` (local verify), `*mldsa.PrivateKey` (local sign)
+- Signing strings of up to 4096 bytes go to KMS as `RAW`. Longer ones go as `EXTERNAL_MU`, computed locally from the cached public key, then verified locally. A failed check evicts the cached key and signs once more
+- The mock KMS has matching `mockkms_mldsa.go` / `mockkms_nomldsa.go` files, so the module still builds on Go 1.26
+
 ### Signature Format Conversion
 
 **ECDSA signatures require format conversion:**
@@ -112,5 +119,8 @@ The library defines a minimal `KMSClient` interface instead of requiring `*kms.C
 | RSASSA_PSS_SHA_256        | PS256   |                                   |
 | RSASSA_PSS_SHA_384        | PS384   |                                   |
 | RSASSA_PSS_SHA_512        | PS512   |                                   |
+| ML_DSA_44                 | ML-DSA-44 | Go 1.27+, `MLDSASigningMethod`  |
+| ML_DSA_65                 | ML-DSA-65 | Go 1.27+, `MLDSASigningMethod`  |
+| ML_DSA_87                 | ML-DSA-87 | Go 1.27+, `MLDSASigningMethod`  |
 
 Note: ECC_SECG_P256K1 (secp256k1) is not supported as it's not part of the JWT specification.

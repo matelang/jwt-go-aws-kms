@@ -46,6 +46,12 @@ func (c *pubKeyCache) Get(keyID string) crypto.PublicKey {
 	return e.key
 }
 
+func (c *pubKeyCache) Delete(keyID string) {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+	delete(c.pubKeys, keyID)
+}
+
 func (c *pubKeyCache) SetTTL(d time.Duration) {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()

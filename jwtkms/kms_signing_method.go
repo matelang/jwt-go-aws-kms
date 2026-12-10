@@ -154,24 +154,36 @@ func (m *KMSSigningMethod) Verify(signingString string, sig []byte, keyConfig an
 		return nil
 	}
 
-	cachedKey := pubkeyCache.Get(cfg.kmsKeyID)
-	if cachedKey == nil {
-		getPubKeyOutput, err := cfg.kmsClient.GetPublicKey(cfg.ctx, &kms.GetPublicKeyInput{
-			KeyId: aws.String(cfg.kmsKeyID),
-		})
-		if err != nil {
-			return fmt.Errorf("kms get public key: %w", err)
-		}
-
-		cachedKey, err = x509.ParsePKIXPublicKey(getPubKeyOutput.PublicKey)
-		if err != nil {
-			return fmt.Errorf("parsing kms public key: %w", err)
-		}
-
-		pubkeyCache.Add(cfg.kmsKeyID, cachedKey)
+	cachedKey, err := cachedPublicKey(cfg)
+	if err != nil {
+		return err
 	}
 
 	return m.fallbackSigningMethod.Verify(signingString, sig, cachedKey)
+}
+
+// cachedPublicKey returns the public key of the KMS key in cfg. It reads the
+// process-wide cache first and calls KMS GetPublicKey only on a cache miss.
+func cachedPublicKey(cfg *Config) (crypto.PublicKey, error) {
+	if key := pubkeyCache.Get(cfg.kmsKeyID); key != nil {
+		return key, nil
+	}
+
+	getPubKeyOutput, err := cfg.kmsClient.GetPublicKey(cfg.ctx, &kms.GetPublicKeyInput{
+		KeyId: aws.String(cfg.kmsKeyID),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("kms get public key: %w", err)
+	}
+
+	key, err := x509.ParsePKIXPublicKey(getPubKeyOutput.PublicKey)
+	if err != nil {
+		return nil, fmt.Errorf("parsing kms public key: %w", err)
+	}
+
+	pubkeyCache.Add(cfg.kmsKeyID, key)
+
+	return key, nil
 }
 
 func (m *KMSSigningMethod) Sign(signingString string, keyConfig any) ([]byte, error) {

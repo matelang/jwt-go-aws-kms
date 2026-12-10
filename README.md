@@ -29,6 +29,47 @@ Verification can be done both using KMS *Verify* method or locally with a cached
 | RSASSA_PSS_SHA_256        | PS256     |                                   |
 | RSASSA_PSS_SHA_384        | PS384     |                                   |
 | RSASSA_PSS_SHA_512        | PS512     |                                   |
+| ML_DSA_44                 | ML-DSA-44 | Post-quantum, needs Go 1.27       |
+| ML_DSA_65                 | ML-DSA-65 | Post-quantum, needs Go 1.27       |
+| ML_DSA_87                 | ML-DSA-87 | Post-quantum, needs Go 1.27       |
+
+# Post-quantum signatures (ML-DSA)
+The library supports ML-DSA (FIPS 204) keys in AWS KMS. Use the signing methods
+`jwtkms.SigningMethodMLDSA44`, `jwtkms.SigningMethodMLDSA65` and
+`jwtkms.SigningMethodMLDSA87` with the same `*jwtkms.Config` as the other
+methods.
+
+```go
+token := jwt.NewWithClaims(jwtkms.SigningMethodMLDSA44, claims)
+signed, err := token.SignedString(jwtkms.NewKMSConfig(kmsClient, keyID, false))
+```
+
+The ML-DSA methods exist only when you build with Go 1.27 or later, because
+`crypto/mldsa` first shipped in Go 1.27. With Go 1.26 the package still builds,
+but without these methods.
+
+golang-jwt has no ML-DSA method of its own, so this library verifies ML-DSA
+tokens itself. To verify without KMS, give the parser an `*mldsa.PublicKey`
+instead of a `*jwtkms.Config`. For tests, the methods also sign with an
+`*mldsa.PrivateKey`.
+
+Things to know before you switch:
+
+- **Tokens are much larger.** An ML-DSA-44 signature is 2420 bytes, so a token
+  grows by about 3.2 KB. ML-DSA-87 adds about 6.2 KB, and that can go past the
+  8 KB header limit of many proxies and load balancers. Use ML-DSA-44 unless a
+  policy such as CNSA 2.0 requires ML-DSA-87.
+- **Long tokens need `kms:GetPublicKey` to sign.** KMS signs a message of up
+  to 4096 bytes directly, so a signer of normal tokens needs only `kms:Sign`.
+  For a longer token, the library computes the ML-DSA message representative
+  (external mu) from the public key and sends that to KMS. It then verifies the
+  signature locally, and it fetches the public key again if the cached one is
+  stale.
+- **The `alg` names come from an IETF draft.** `ML-DSA-44`, `ML-DSA-65` and
+  `ML-DSA-87` follow draft-ietf-cose-dilithium. If the final RFC changes them,
+  a release will register the new names next to the old ones.
+- **Migrate one key at a time.** The ES, RS and PS methods do not change, so
+  verifiers can accept classical and ML-DSA tokens at the same time.
 
 # Usage example
 See [example.go](./example/example.go)
