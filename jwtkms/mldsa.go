@@ -4,7 +4,6 @@ package jwtkms
 
 import (
 	"crypto/mldsa"
-	"crypto/sha3"
 	"errors"
 	"fmt"
 
@@ -17,23 +16,21 @@ import (
 // The ML-DSA signing methods. They exist only when the package is built with
 // Go 1.27 or later, because crypto/mldsa first shipped in Go 1.27.
 //
-// The alg names come from the IETF JOSE/COSE ML-DSA draft
-// (draft-ietf-cose-dilithium).
+// The alg names come from RFC 9964 (ML-DSA for JOSE and COSE).
 var (
 	SigningMethodMLDSA44 *MLDSASigningMethod
 	SigningMethodMLDSA65 *MLDSASigningMethod
 	SigningMethodMLDSA87 *MLDSASigningMethod
 )
 
-const (
-	// kmsMaxRawMessageSize is the largest message that KMS accepts with
-	// MessageType RAW. Longer signing strings go to KMS as an external mu.
-	kmsMaxRawMessageSize = 4096
+// kmsMaxRawMessageSize is the largest message that KMS accepts with
+// MessageType RAW.
+const kmsMaxRawMessageSize = 4096
 
-	// mldsaMuSize is the size of the ML-DSA message representative mu and of
-	// the public key hash tr, in bytes (FIPS 204).
-	mldsaMuSize = 64
-)
+// ErrSigningStringTooLong is returned when an ML-DSA signing string is longer
+// than the 4096 bytes that KMS signs or verifies directly. Local verification
+// with an *mldsa.PublicKey has no such limit.
+var ErrSigningStringTooLong = errors.New("jwtkms: ML-DSA signing string is longer than the 4096-byte KMS limit")
 
 func init() {
 	SigningMethodMLDSA44 = registerMLDSASigningMethod("ML-DSA-44", mldsa.MLDSA44())
@@ -51,15 +48,21 @@ func registerMLDSASigningMethod(alg string, params mldsa.Parameters) *MLDSASigni
 }
 
 // MLDSASigningMethod is a jwt.SigningMethod for the post-quantum ML-DSA
-// signature scheme (FIPS 204). It signs with an AWS KMS ML_DSA_* key.
+// signature scheme (FIPS 204, RFC 9964). It signs with an AWS KMS ML_DSA_*
+// key.
 //
 // The keyConfig can be one of these:
 //   - *Config signs and verifies with AWS KMS, like the other methods.
 //   - *mldsa.PublicKey verifies locally, without KMS.
 //   - *mldsa.PrivateKey signs locally, without KMS.
 //
-// golang-jwt has no ML-DSA method of its own, so this type does the local
-// work with crypto/mldsa directly.
+// KMS signs the signing string as it is (MessageType RAW), so the signing
+// string must be at most 4096 bytes. A longer one gives
+// ErrSigningStringTooLong.
+//
+// golang-jwt has no ML-DSA method yet (golang-jwt/jwt#508), so this type does
+// the local work with crypto/mldsa directly. When golang-jwt adds one, the
+// local paths will delegate to it, like the ES, RS and PS methods do.
 type MLDSASigningMethod struct {
 	alg    string
 	params mldsa.Parameters
@@ -120,61 +123,15 @@ func (m *MLDSASigningMethod) verifyLocally(pub *mldsa.PublicKey, message, sig []
 	return nil
 }
 
-// signWithKMS signs message with the KMS key in cfg.
-//
-// A message of up to 4096 bytes goes to KMS as it is (MessageType RAW). This
-// covers almost every JWT, and the signer needs only kms:Sign.
-//
-// A longer message goes to KMS as an external mu (MessageType EXTERNAL_MU).
-// To compute mu, the signer needs the public key, so it also needs
-// kms:GetPublicKey. A cached public key can be stale, for example after an
-// alias moves to a new key. A stale key gives a wrong mu and a signature that
-// nobody can verify. So signWithKMS verifies each external mu signature
-// locally. If that check fails, it fetches the public key again and signs one
-// more time.
 func (m *MLDSASigningMethod) signWithKMS(cfg *Config, message []byte) ([]byte, error) {
-	if len(message) <= kmsMaxRawMessageSize {
-		return m.kmsSign(cfg, message, types.MessageTypeRaw)
+	if len(message) > kmsMaxRawMessageSize {
+		return nil, ErrSigningStringTooLong
 	}
 
-	sig, err := m.signExternalMu(cfg, message)
-	if !errors.Is(err, jwt.ErrSignatureInvalid) {
-		return sig, err
-	}
-
-	pubkeyCache.Delete(cfg.kmsKeyID)
-
-	sig, err = m.signExternalMu(cfg, message)
-	if err != nil {
-		return nil, fmt.Errorf("kms sign with external mu: %w", err)
-	}
-
-	return sig, nil
-}
-
-func (m *MLDSASigningMethod) signExternalMu(cfg *Config, message []byte) ([]byte, error) {
-	pub, err := m.kmsPublicKey(cfg)
-	if err != nil {
-		return nil, err
-	}
-
-	sig, err := m.kmsSign(cfg, externalMu(pub, message), types.MessageTypeExternalMu)
-	if err != nil {
-		return nil, err
-	}
-
-	if err := m.verifyLocally(pub, message, sig); err != nil {
-		return nil, err
-	}
-
-	return sig, nil
-}
-
-func (m *MLDSASigningMethod) kmsSign(cfg *Config, message []byte, messageType types.MessageType) ([]byte, error) {
 	signOutput, err := cfg.kmsClient.Sign(cfg.ctx, &kms.SignInput{
 		KeyId:            aws.String(cfg.kmsKeyID),
 		Message:          message,
-		MessageType:      messageType,
+		MessageType:      types.MessageTypeRaw,
 		SigningAlgorithm: types.SigningAlgorithmSpecMlDsaShake256,
 	})
 	if err != nil {
@@ -189,24 +146,15 @@ func (m *MLDSASigningMethod) kmsSign(cfg *Config, message []byte, messageType ty
 	return signOutput.Signature, nil
 }
 
-// verifyWithKMS sends the signature to KMS for verification. Like
-// signWithKMS, it sends a long message as an external mu, and this needs
-// the public key.
 func (m *MLDSASigningMethod) verifyWithKMS(cfg *Config, message, sig []byte) error {
-	messageType := types.MessageTypeRaw
 	if len(message) > kmsMaxRawMessageSize {
-		pub, err := m.kmsPublicKey(cfg)
-		if err != nil {
-			return err
-		}
-		message = externalMu(pub, message)
-		messageType = types.MessageTypeExternalMu
+		return ErrSigningStringTooLong
 	}
 
 	verifyOutput, err := cfg.kmsClient.Verify(cfg.ctx, &kms.VerifyInput{
 		KeyId:            aws.String(cfg.kmsKeyID),
 		Message:          message,
-		MessageType:      messageType,
+		MessageType:      types.MessageTypeRaw,
 		Signature:        sig,
 		SigningAlgorithm: types.SigningAlgorithmSpecMlDsaShake256,
 	})
@@ -235,27 +183,4 @@ func (m *MLDSASigningMethod) kmsPublicKey(cfg *Config) (*mldsa.PublicKey, error)
 	}
 
 	return pub, nil
-}
-
-// externalMu computes the ML-DSA message representative mu for message,
-// with an empty context string, as FIPS 204 Algorithm 2 and Algorithm 7
-// define it:
-//
-//	tr = SHAKE256(pk, 64)
-//	mu = SHAKE256(tr || 0x00 || 0x00 || message, 64)
-//
-// The two zero bytes are the domain separator for pure ML-DSA and the length
-// of the empty context string. JOSE uses an empty context.
-func externalMu(pub *mldsa.PublicKey, message []byte) []byte {
-	tr := sha3.SumSHAKE256(pub.Bytes(), mldsaMuSize)
-
-	h := sha3.NewSHAKE256()
-	h.Write(tr)                 //nolint:errcheck
-	h.Write([]byte{0x00, 0x00}) //nolint:errcheck
-	h.Write(message)            //nolint:errcheck
-
-	mu := make([]byte, mldsaMuSize)
-	h.Read(mu) //nolint:errcheck
-
-	return mu
 }

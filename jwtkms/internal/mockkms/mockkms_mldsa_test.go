@@ -23,8 +23,7 @@ func TestMLDSASignInput(t *testing.T) {
 		{"raw", []byte("message"), types.MessageTypeRaw, types.SigningAlgorithmSpecMlDsaShake256, ""},
 		{"raw at limit", make([]byte, maxRawMessageSize), types.MessageTypeRaw, types.SigningAlgorithmSpecMlDsaShake256, ""},
 		{"raw over limit", make([]byte, maxRawMessageSize+1), types.MessageTypeRaw, types.SigningAlgorithmSpecMlDsaShake256, "limit"},
-		{"external mu", make([]byte, muSize), types.MessageTypeExternalMu, types.SigningAlgorithmSpecMlDsaShake256, ""},
-		{"external mu wrong size", make([]byte, 32), types.MessageTypeExternalMu, types.SigningAlgorithmSpecMlDsaShake256, "external mu"},
+		{"external mu", make([]byte, 64), types.MessageTypeExternalMu, types.SigningAlgorithmSpecMlDsaShake256, "unsupported message type"},
 		{"digest", make([]byte, 32), types.MessageTypeDigest, types.SigningAlgorithmSpecMlDsaShake256, "unsupported message type"},
 		{"wrong algorithm", []byte("message"), types.MessageTypeRaw, types.SigningAlgorithmSpecEcdsaSha256, "unsupported signing algorithm"},
 	}

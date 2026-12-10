@@ -3,7 +3,6 @@
 package mockkms
 
 import (
-	"crypto"
 	"crypto/mldsa"
 	"fmt"
 
@@ -14,9 +13,6 @@ import (
 // maxRawMessageSize is the largest message that KMS accepts with
 // MessageType RAW.
 const maxRawMessageSize = 4096
-
-// muSize is the size of an ML-DSA external mu, in bytes.
-const muSize = 64
 
 var keyTypeMLDSAParams = map[KeyType]mldsa.Parameters{
 	KeyTypeMLDSA44: mldsa.MLDSA44(),
@@ -40,9 +36,9 @@ func generateMLDSAKey(kt KeyType) (any, bool, error) {
 	return key, true, nil
 }
 
-// signMLDSA signs like KMS does for an ML_DSA_* key. It accepts a RAW message
-// of up to 4096 bytes or a 64-byte EXTERNAL_MU, and rejects DIGEST. It
-// reports false if key is not an ML-DSA key.
+// signMLDSA signs like KMS does for an ML_DSA_* key. The mock accepts only a
+// RAW message of up to 4096 bytes. It reports false if key is not an ML-DSA
+// key.
 func signMLDSA(key any, in *kms.SignInput) (*kms.SignOutput, bool, error) {
 	sk, ok := key.(*mldsa.PrivateKey)
 	if !ok {
@@ -53,24 +49,14 @@ func signMLDSA(key any, in *kms.SignInput) (*kms.SignOutput, bool, error) {
 		return nil, true, fmt.Errorf("unsupported signing algorithm %v for ML-DSA key", in.SigningAlgorithm)
 	}
 
-	var opts crypto.SignerOpts
-	switch in.MessageType {
-	case types.MessageTypeRaw:
-		if len(in.Message) > maxRawMessageSize {
-			return nil, true, fmt.Errorf("raw message is %d bytes, the limit is %d", len(in.Message), maxRawMessageSize)
-		}
-
-	case types.MessageTypeExternalMu:
-		if len(in.Message) != muSize {
-			return nil, true, fmt.Errorf("external mu is %d bytes, want %d", len(in.Message), muSize)
-		}
-		opts = crypto.MLDSAMu
-
-	default:
+	if in.MessageType != types.MessageTypeRaw {
 		return nil, true, fmt.Errorf("unsupported message type %v for ML-DSA key", in.MessageType)
 	}
+	if len(in.Message) > maxRawMessageSize {
+		return nil, true, fmt.Errorf("raw message is %d bytes, the limit is %d", len(in.Message), maxRawMessageSize)
+	}
 
-	sig, err := sk.Sign(nil, in.Message, opts)
+	sig, err := sk.Sign(nil, in.Message, nil)
 	if err != nil {
 		return nil, true, fmt.Errorf("signing message: %w", err)
 	}
@@ -78,9 +64,9 @@ func signMLDSA(key any, in *kms.SignInput) (*kms.SignOutput, bool, error) {
 	return &kms.SignOutput{Signature: sig}, true, nil
 }
 
-// verifyMLDSA verifies like KMS does for an ML_DSA_* key. crypto/mldsa cannot
-// verify against an external mu, so the mock supports only RAW messages. It
-// reports false if key is not an ML-DSA key.
+// verifyMLDSA verifies like KMS does for an ML_DSA_* key. The mock accepts
+// only a RAW message of up to 4096 bytes. It reports false if key is not an
+// ML-DSA key.
 func verifyMLDSA(key any, in *kms.VerifyInput) (*kms.VerifyOutput, bool, error) {
 	sk, ok := key.(*mldsa.PrivateKey)
 	if !ok {
@@ -91,7 +77,7 @@ func verifyMLDSA(key any, in *kms.VerifyInput) (*kms.VerifyOutput, bool, error) 
 		return nil, true, fmt.Errorf("unsupported signing algorithm %v for ML-DSA key", in.SigningAlgorithm)
 	}
 	if in.MessageType != types.MessageTypeRaw {
-		return nil, true, fmt.Errorf("mock supports only RAW verification for ML-DSA, got %v", in.MessageType)
+		return nil, true, fmt.Errorf("unsupported message type %v for ML-DSA key", in.MessageType)
 	}
 	if len(in.Message) > maxRawMessageSize {
 		return nil, true, fmt.Errorf("raw message is %d bytes, the limit is %d", len(in.Message), maxRawMessageSize)

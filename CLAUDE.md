@@ -62,7 +62,8 @@ go mod tidy
 - Post-quantum ML-DSA (FIPS 204) methods: ML-DSA-44, ML-DSA-65, ML-DSA-87
 - A separate type, because golang-jwt has no ML-DSA method to fall back to. It verifies with `crypto/mldsa` itself
 - keyConfig: `*Config` (KMS), `*mldsa.PublicKey` (local verify), `*mldsa.PrivateKey` (local sign)
-- Signing strings of up to 4096 bytes go to KMS as `RAW`. Longer ones go as `EXTERNAL_MU`, computed locally from the cached public key, then verified locally. A failed check evicts the cached key and signs once more
+- Signing strings go to KMS as `RAW`, which KMS caps at 4096 bytes. Longer ones fail with `ErrSigningStringTooLong`. We deliberately do not compute an external mu ourselves: that is hand-written crypto, and it belongs upstream
+- Local sign and verify call `crypto/mldsa` only until golang-jwt ships ML-DSA (golang-jwt/jwt#508). Then switch them to the ES/RS fallback pattern
 - The mock KMS has matching `mockkms_mldsa.go` / `mockkms_nomldsa.go` files, so the module still builds on Go 1.26
 
 ### Signature Format Conversion
